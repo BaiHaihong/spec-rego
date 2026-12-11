@@ -59,7 +59,16 @@ export const syntaxOf = (table, key) => read(table, key);
 export const defineNode = (kind, evaluate) => define('node', kind, evaluate);
 
 /** The evaluator of `kind`, or undefined. */
-export const nodeOf = (kind) => read('node', kind);
+export const nodeOf = (kind) => {
+  const fn = read('node', kind);
+  if (kind === 'Ref' && fn !== undefined) {
+    const obj = read('rule', 'object');
+    if (obj !== null && typeof obj === 'object' && typeof obj.wrapRef === 'function') {
+      return obj.wrapRef(fn);
+    }
+  }
+  return fn;
+};
 
 /** Registers the matcher of terms of `kind` against a known value. */
 export const defineMatch = (kind, match) => define('match', kind, match);
