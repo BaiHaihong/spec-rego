@@ -41,6 +41,21 @@ test('elements are evaluated: combinations, undefined and bindings', () => {
   assert.deepEqual(value('x := 2; [x, {x: [x]}]'), [2, { 2: [2] }]);
 });
 
+test('a dynamic element binds the variables the rest of the term reads', () => {
+  // OPA extracts refs and calls into assignments before the term: the variable standing before the ref that
+  // binds it is still bound when the collection is built.
+  const input = '{"a": 1, "b": 2}';
+  assert.equal(JSON.parse(run('[x, input[x]]', { input })).length, 2);
+  assert.deepEqual(value('{x, input[x]}', { input: '{"a": 1}' }), [1, 'a']);
+  assert.equal(JSON.parse(run('{x: input[x]}', { input })).length, 2);
+  assert.deepEqual(value('{"a": x, "b": input[x]}', { input: '{"k": 9}' }), { a: 'k', b: 9 });
+  assert.deepEqual(value('[x, [input[x]]]', { input: '{"a": 1}' }), ['a', [1]]);
+  assert.deepEqual(value('{eq(x, 1), x}'), [true, 1]);
+  assert.equal(run('[x, input[x]]', { input: '{}' }), '[]');
+  // Construction still stands in element order: the variable's 1 stands over the ref's 1.0.
+  assert.equal(run('y := 1; {y, input[0]}', { input: '[1.0]' }).includes('"value":[1]}'), true);
+});
+
 test('set and object terms evaluate in term order, not source order', () => {
   // Scalars before refs and vars: the scalar 1.0 is evaluated first and stands.
   assert.equal(run('{input[0], 1.0}', { input: '[1]' }),

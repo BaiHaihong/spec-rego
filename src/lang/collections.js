@@ -1,7 +1,10 @@
 // L014-collections: array, object and set terms (DESIGN.md "The parser", "The AST" and "Where OPA v1.23.0
 // decides"). `[a, b]`, `{k: v}`, `{a, b}`, `{}` (the empty object) and `set()` (the empty set); any value may be
 // an object key or a set element, composites included, and every element is evaluated, so a term takes as many
-// values as its elements' combinations give it and is undefined when an element is.
+// values as its elements' combinations give it and is undefined when an element is. As OPA's compiler extracts
+// a term's refs, calls and comprehensions into assignments before the term itself, those dynamic subterms run
+// first (in the order below) and bind the variables the rest of the term reads: `[x, input[x]]` and
+// `{x: input[x]}` take a value for every key of the input, though the variable stands before the ref.
 //
 // OPA keeps a set's elements and an object's entries sorted by its term order (ast.Compare: null < boolean <
 // number < string < var < ref < array < object < set < comprehensions < call, then within the kind), and
@@ -205,21 +208,67 @@ function* evalTerms(terms, env) {
   }
 }
 
-function* evalArray(term, env) {
-  for (const [values, e] of evalTerms(term.items, env)) yield [arrayOf(values), e];
-}
+// The dynamic subterms of a collection term: its outermost refs, calls, comprehensions and templates, in the
+// order their elements stand (an array's source order; a set's and an object's term order, an object's key
+// before its value), depth first through nested collections. A dynamic subterm's own insides are its
+// evaluator's, which reaches any collection there through this leaf again.
+const DYNAMIC = new Set(['Ref', 'Call', 'ArrayCompr', 'ObjectCompr', 'SetCompr', 'Template']);
 
-function* evalSet(term, env) {
-  for (const [values, e] of evalTerms(setItems(term.items), env)) yield [setOf(values), e];
-}
-
-function* evalObject(term, env) {
-  const entries = objectEntries(term.entries);
-  for (const [values, e] of evalTerms(entries.flat(), env)) {
-    const pairs = entries.map((_, i) => [values[2 * i], values[2 * i + 1]]);
-    yield [objectOf(pairs), e];
+function collectDynamic(term, out) {
+  if (DYNAMIC.has(term.kind)) {
+    out.push(term);
+  } else if (term.kind === 'ArrayTerm') {
+    for (const item of term.items) collectDynamic(item, out);
+  } else if (term.kind === 'SetTerm') {
+    for (const item of setItems(term.items)) collectDynamic(item, out);
+  } else if (term.kind === 'ObjectTerm') {
+    for (const [key, value] of objectEntries(term.entries)) {
+      collectDynamic(key, out);
+      collectDynamic(value, out);
+    }
   }
 }
+
+// The value of a collection term once its dynamic subterms have theirs (`values`, by node) and the env they
+// bound is `env`: scalars and variables read as they stand, nested collections built in their element order,
+// so of equal elements the one standing first is the one a set or an object keeps. Undefined (no Rego value
+// is) when a variable is still unbound.
+function build(term, values, env) {
+  if (values.has(term)) return values.get(term);
+  switch (term.kind) {
+    case 'Scalar': return term.value;
+    case 'Var': return env.lookup(term.name);
+    case 'ArrayTerm': {
+      const items = term.items.map((item) => build(item, values, env));
+      return items.includes(undefined) ? undefined : arrayOf(items);
+    }
+    case 'SetTerm': {
+      const items = setItems(term.items).map((item) => build(item, values, env));
+      return items.includes(undefined) ? undefined : setOf(items);
+    }
+    case 'ObjectTerm': {
+      const pairs = objectEntries(term.entries)
+        .map(([key, value]) => [build(key, values, env), build(value, values, env)]);
+      return pairs.some(([key, value]) => key === undefined || value === undefined)
+        ? undefined : objectOf(pairs);
+    }
+    default: return undefined;
+  }
+}
+
+function* evalCollection(term, env) {
+  const dynamics = [];
+  collectDynamic(term, dynamics);
+  for (const [vals, e] of evalTerms(dynamics, env)) {
+    const values = new Map(dynamics.map((dynamic, i) => [dynamic, vals[i]]));
+    const value = build(term, values, e);
+    if (value !== undefined) yield [value, e];
+  }
+}
+
+const evalArray = evalCollection;
+const evalSet = evalCollection;
+const evalObject = evalCollection;
 
 defineSyntax('term', '[', parseArray);
 defineSyntax('term', '{', parseBrace);
